@@ -1,0 +1,34 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Only the INTERNET permission is granted (no ACCESS_NETWORK_STATE, no services/VpnService/BOOT_COMPLETED/WAKE_LOCK/accessibility/default-app). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- POST_NOTIFICATIONS：本 App 自身不弹通知；声明此权限是为了让外部以「DSH 门户」身份
+         投递的通知（targetPackage=com.wintersold1er.dshportal）不被 Android 13+ 系统拦截。
+         The app never posts its own notifications; this permission exists so notifications
+         delivered *as* this app are not blocked by the system on Android 13+. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application
+      android:name=".MainApplication"
+      android:label="@string/app_name"
+      android:icon="@mipmap/ic_launcher"
+      android:roundIcon="@mipmap/ic_launcher_round"
+      android:allowBackup="false"
+      android:extractNativeLibs="true"
+      android:supportsRtl="true"
+      android:usesCleartextTraffic="true"
+      android:theme="@style/AppTheme">
+      <activity
+        android:name=".MainActivity"
+        android:label="@string/app_name"
+        android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+        android:launchMode="singleTask"
+        android:windowSoftInputMode="adjustResize"
+        android:exported="true">
+        <intent-filter>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent-filter>
+      </activity>
+    </application>
+</manifest>
