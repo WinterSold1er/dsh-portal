@@ -1,0 +1,34 @@
+=== manifest ===
+mdpi      ic_launcher                48x48 RGBA bytes=3242
+mdpi      ic_launcher_round          48x48 RGBA bytes=3646
+mdpi      ic_launcher_foreground     108x108 RGBA bytes=3027
+mdpi      ic_launcher_monochrome     108x108 RGBA bytes=1113
+hdpi      ic_launcher                72x72 RGBA bytes=5610
+hdpi      ic_launcher_round          72x72 RGBA bytes=6399
+hdpi      ic_launcher_foreground     162x162 RGBA bytes=4985
+hdpi      ic_launcher_monochrome     162x162 RGBA bytes=1789
+xhdpi     ic_launcher                96x96 RGBA bytes=8390
+xhdpi     ic_launcher_round          96x96 RGBA bytes=9542
+xhdpi     ic_launcher_foreground     216x216 RGBA bytes=7070
+xhdpi     ic_launcher_monochrome     216x216 RGBA bytes=2447
+xxhdpi    ic_launcher                144x144 RGBA bytes=14593
+xxhdpi    ic_launcher_round          144x144 RGBA bytes=16717
+xxhdpi    ic_launcher_foreground     324x324 RGBA bytes=11838
+xxhdpi    ic_launcher_monochrome     324x324 RGBA bytes=3616
+xxxhdpi   ic_launcher                192x192 RGBA bytes=21605
+xxxhdpi   ic_launcher_round          192x192 RGBA bytes=24577
+xxxhdpi   ic_launcher_foreground     432x432 RGBA bytes=16663
+xxxhdpi   ic_launcher_monochrome     432x432 RGBA bytes=4898
+total bytes: 171767
+
+=== safe-zone (108-space, target r<=33) ===
+mdpi      ic_launcher_foreground   w= 39.0 h= 47.0 dmax=31.2px
+mdpi      ic_launcher_monochrome   w= 39.0 h= 44.0 dmax=30.5px
+hdpi      ic_launcher_foreground   w= 39.3 h= 47.3 dmax=31.8px
+hdpi      ic_launcher_monochrome   w= 40.0 h= 44.0 dmax=30.7px
+xhdpi     ic_launcher_foreground   w= 39.5 h= 47.5 dmax=32.3px
+xhdpi     ic_launcher_monochrome   w= 39.5 h= 44.0 dmax=30.4px
+xxhdpi    ic_launcher_foreground   w= 39.7 h= 47.7 dmax=32.4px
+xxhdpi    ic_launcher_monochrome   w= 39.7 h= 44.0 dmax=30.7px
+xxxhdpi   ic_launcher_foreground   w= 39.5 h= 47.5 dmax=32.3px
+xxxhdpi   ic_launcher_monochrome   w= 39.8 h= 44.0 dmax=30.6px

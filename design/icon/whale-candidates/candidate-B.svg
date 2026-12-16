@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="0.30" y2="1">
+      <stop offset="0" stop-color="#111C2E"/>
+      <stop offset="1" stop-color="#0B0F14"/>
+    </linearGradient>
+    <linearGradient id="hairGrad" gradientUnits="userSpaceOnUse" x1="512" y1="170" x2="512" y2="500">
+      <stop offset="0" stop-color="#9FD9FF"/>
+      <stop offset="0.45" stop-color="#5FA8E8"/>
+      <stop offset="1" stop-color="#1E3A5F"/>
+    </linearGradient>
+    <linearGradient id="haloRing" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4DA6FF"/>
+      <stop offset="1" stop-color="#8B5CF6"/>
+    </linearGradient>
+    <radialGradient id="haloGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#4DA6FF" stop-opacity="0.26"/>
+      <stop offset="0.55" stop-color="#7E7AFC" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#8B5CF6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tailGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#56BCFF"/>
+      <stop offset="1" stop-color="#2B6CB0"/>
+    </linearGradient>
+    <linearGradient id="flukeGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7FD4FF"/>
+      <stop offset="1" stop-color="#2B6CB0"/>
+    </linearGradient>
+    <clipPath id="sq"><rect x="0" y="0" width="1024" height="1024" rx="262" ry="262"/></clipPath>
+  </defs>
+  <g clip-path="url(#sq)">
+    <rect width="1024" height="1024" fill="url(#bgGrad)"/>
+    <circle cx="512" cy="490" r="330" fill="url(#haloGlow)"/>
+    <circle cx="512" cy="490" r="316" fill="none" stroke="url(#haloRing)" stroke-width="34" opacity="0.14"/>
+    <circle cx="512" cy="490" r="316" fill="none" stroke="url(#haloRing)" stroke-width="14" opacity="0.34"/>
+    <g id="char">
+      <g transform="translate(274 796) rotate(-40) scale(2.2)"><path d="M 0 0 C -20 -2, -44 -16, -56 -44 C -30 -40, -8 -32, 0 -20 C 8 -32, 30 -40, 56 -44 C 44 -16, 20 -2, 0 0 Z" fill="url(#tailGrad)" stroke="#0E1B2A" stroke-width="4.5" stroke-linejoin="round"/></g>
+      <path d="M 512 598 C 664 598, 752 654, 766 796 L 780 1024 L 244 1024 L 258 796 C 272 654, 360 598, 512 598 Z" fill="#1E3A5F" stroke="#0E1B2A" stroke-width="12" stroke-linejoin="round"/>
+      <path d="M 330 806 Q 512 708 694 806 L 694 862 Q 512 770 330 862 Z"
+            fill="#E8F4FF" stroke="#4DA6FF" stroke-width="5" stroke-linejoin="round"/>
+      <path d="M 494 890 L 514 906 L 494 924" fill="none"
+            stroke="#56BCFF" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M 534 908 L 560 908" fill="none"
+            stroke="#56BCFF" stroke-width="8" stroke-linecap="round"/>
+      <g transform="translate(512 456) rotate(-4.0) scale(1.0) translate(-512 -456)">
+        <ellipse cx="512" cy="456" rx="222" ry="210" fill="#FFE0C7" stroke="#0E1B2A" stroke-width="10"/>
+        <ellipse cx="512" cy="314" rx="238" ry="142" fill="url(#hairGrad)" stroke="#0E1B2A" stroke-width="8"/>
+        <g fill="url(#hairGrad)"><circle cx="380" cy="431" rx="66" ry="56"/><circle cx="512" cy="424" rx="74" ry="58"/><circle cx="644" cy="431" rx="66" ry="56"/></g>
+        <g transform="translate(350 201) rotate(-20)"><path transform="scale(1.12)" d="M 0 0 C -20 -2, -44 -16, -56 -44 C -30 -40, -8 -32, 0 -20 C 8 -32, 30 -40, 56 -44 C 44 -16, 20 -2, 0 0 Z" fill="url(#flukeGrad)" stroke="#0E1B2A" stroke-width="11" stroke-linejoin="round"/></g>
+        <g transform="translate(674 201) rotate(20)"><path transform="scale(1.12)" d="M 0 0 C -20 -2, -44 -16, -56 -44 C -30 -40, -8 -32, 0 -20 C 8 -32, 30 -40, 56 -44 C 44 -16, 20 -2, 0 0 Z" fill="url(#flukeGrad)" stroke="#0E1B2A" stroke-width="11" stroke-linejoin="round"/></g>
+        <g fill="#12233A"><ellipse cx="429" cy="534" rx="40" ry="44"/><ellipse cx="419" cy="518" rx="13" ry="18" fill="#FFFFFF"/><circle cx="440" cy="552" r="7" fill="#FFFFFF" opacity="0.85"/></g>
+        <g fill="#12233A"><ellipse cx="579" cy="534" rx="40" ry="44"/><ellipse cx="569" cy="518" rx="13" ry="18" fill="#FFFFFF"/><circle cx="590" cy="552" r="7" fill="#FFFFFF" opacity="0.85"/></g>
+        <g fill="#FF9BA8" opacity="0.6"><ellipse cx="410" cy="586" rx="28" ry="15"/><ellipse cx="598" cy="586" rx="28" ry="15"/></g>
+        <ellipse cx="512" cy="572" rx="7" ry="5" fill="#E8A87C"/>
+        <path d="M 470 604 Q 508 624 560 592" fill="none" stroke="#A85C36" stroke-width="9" stroke-linecap="round"/>
+      </g>
+    </g>
+    <rect x="10" y="10" width="1004" height="1004" rx="254" ry="254" fill="none" stroke="#4DA6FF" stroke-opacity="0.18" stroke-width="6"/>
+  </g>
+</svg>
