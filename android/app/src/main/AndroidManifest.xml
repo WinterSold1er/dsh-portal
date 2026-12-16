@@ -1,6 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Only the INTERNET permission is granted (no ACCESS_NETWORK_STATE, no services/VpnService/BOOT_COMPLETED/WAKE_LOCK/accessibility/default-app). -->
+    <!-- Permissions: INTERNET (WebView/SSH tunnel traffic) + POST_NOTIFICATIONS (declared so
+         notifications delivered *as* this app are not blocked on Android 13+; the app never
+         posts its own notifications). No VpnService, no foreground service, no
+         BOOT_COMPLETED/WAKE_LOCK/accessibility/default-app permissions. The only service is
+         the system-bound NotificationListenerService (exported=false). -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- POST_NOTIFICATIONS：本 App 自身不弹通知；声明此权限是为了让外部以「DSH 门户」身份
          投递的通知（targetPackage=com.wintersold1er.dshportal）不被 Android 13+ 系统拦截。
@@ -29,6 +33,28 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent-filter>
+        <!-- 会话深链：dshportal://session/<sessionId>（通知「打开对话」跳转；
+             RN 0.76 Android 经 Linking 接收冷启动 getInitialURL 与运行中
+             singleTask onNewIntent 的 'url' 事件）。 -->
+        <intent-filter>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="dshportal" android:host="session" />
+        </intent-filter>
       </activity>
+
+      <!-- DSH 事件通知读取（docs/NOTIFICATIONS.md §4.1）：NotificationListenerService，
+           仅系统可绑定（BIND_NOTIFICATION_LISTENER_SERVICE），用户需在系统设置中手动授予通知使用权。
+           Only the system can bind this service; the user grants notification-listener
+           access manually in system settings. -->
+      <service
+        android:name=".DshNotificationListener"
+        android:exported="false"
+        android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+        <intent-filter>
+            <action android:name="android.service.notification.NotificationListenerService" />
+        </intent-filter>
+      </service>
     </application>
 </manifest>

@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   AppState,
   Keyboard,
+  Linking,
   Modal,
   Pressable,
   StatusBar,
@@ -20,8 +21,16 @@ import { MAX_AUTO_ATTEMPTS, formatRetryNotice, isRetryableErrorCode, nextDelayMs
 import { getTunnelStatus, onTunnelStatusChanged, stopTunnel, TunnelStatus } from './native/tunnel';
 import { buildDirectUrl, buildTunnelUrl } from './lib/url';
 import { requestNotificationPermission } from './lib/notificationPermission';
+import { useDshNotifications } from './hooks/useDshNotifications';
+import { DshNotificationRecord } from './lib/notifications';
+import { isValidSessionId, parseSessionDeepLink } from './lib/sessionDeepLink';
+import ListenerPermissionBanner from './components/ListenerPermissionBanner';
+import NotificationBanner from './components/NotificationBanner';
 import ConnectionScreen from './screens/ConnectionScreen';
 import BrowseScreen from './screens/BrowseScreen';
+
+/** 深链重复送达去重窗口（ms）：同一原始 URL 在窗口内只处理首次送达。 */
+const DEEPLINK_DEDUPE_WINDOW_MS = 1000;
 
 export default function App() {
   // ── 状态 ──
@@ -55,6 +64,37 @@ export default function App() {
   const [connectError, setConnectError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [nativeMissing, setNativeMissing] = useState(false);
+
+  // ── 会话目标（点击通知「打开对话」/ 深链 dshportal://session/<id> → 打开对应 DSH 会话） ──
+  // requestId 单调递增：BrowseScreen 按 requestId 去重消费；App 清除目标时按
+  // requestId 匹配，避免 stale 回调清掉刚设置的新目标。通知点击只设置目标，
+  // 绝不自动强制连接（连接页显示 pending 提示，进入浏览页后由 BrowseScreen 消费）。
+  const [sessionTarget, setSessionTarget] = useState<{ sessionId: string; requestId: number } | null>(null);
+  const sessionRequestCounterRef = useRef(0);
+  const openSessionById = useCallback((sessionId: string) => {
+    if (!isValidSessionId(sessionId)) return; // 非法 id：no-op（不崩、不设目标）
+    sessionRequestCounterRef.current += 1;
+    setSessionTarget({ sessionId, requestId: sessionRequestCounterRef.current });
+  }, []);
+  const handleSessionTargetApplied = useCallback((requestId: number) => {
+    // 仅当仍是同一 requestId 才清除（防止 stale 回调清掉更新的目标）
+    setSessionTarget((prev) => (prev != null && prev.requestId === requestId ? null : prev));
+  }, []);
+
+  // ── DSH 事件通知（通知使用权只读消费；模块缺失时全链路静默降级，
+  //    对既有连接/隧道/自动重连逻辑零影响） ──
+  const dshNotifications = useDshNotifications();
+
+  // 通知记录 → 会话目标：structured.session 合法才设置目标；无 session/非法一律 no-op。
+  const handleOpenNotification = useCallback(
+    (record: DshNotificationRecord | null | undefined) => {
+      const session = record?.structured?.session;
+      if (typeof session === 'string' && isValidSessionId(session)) {
+        openSessionById(session);
+      }
+    },
+    [openSessionById],
+  );
 
   // 首次 TOFU / 指纹不匹配 弹窗
   const [tofuDialog, setTofuDialog] = useState<{ fingerprint: string } | null>(null);
@@ -317,6 +357,65 @@ export default function App() {
   useEffect(() => {
     void requestNotificationPermission();
   }, []);
+
+  // ── 会话深链接收（dshportal://session/<sessionId>） ──
+  // 冷启动：Linking.getInitialURL() 拿 ACTION_VIEW data URI（RN 0.76 Android）；
+  // 已运行：singleTask Activity onNewIntent 经 ReactInstanceManager 发出 'url' 事件。
+  // 只解析合法深链并设置会话目标（openSessionById），绝不强制连接/改变既有流程；
+  // Linking 缺失/抛错/返回异常值一律静默忽略（测试环境/原生缺失不崩）。
+  // 去重：同一原始 URL 可能在极短时间内双送达（冷启动 getInitialURL 与首个 'url' 事件
+  // 同值、或事件重复派发）——记录 lastRaw/lastAt，1000ms 窗口内同一 URL 的再次送达忽略，
+  // 避免 requestId 双递增触发二次 reload；窗口外用户真正重复点击同一通知仍正常处理，
+  // 不同 URL 永不被吞。
+  const lastDeepLinkUrlRef = useRef<string | null>(null);
+  const lastDeepLinkAtRef = useRef(0);
+  useEffect(() => {
+    let disposed = false;
+    let subscription: { remove(): void } | null = null;
+    const handleUrl = (url: unknown) => {
+      const raw = typeof url === 'string' ? url : null;
+      const now = Date.now();
+      if (
+        raw != null &&
+        lastDeepLinkUrlRef.current === raw &&
+        now - lastDeepLinkAtRef.current < DEEPLINK_DEDUPE_WINDOW_MS
+      ) {
+        return; // 窗口内同一 URL 的重复送达：忽略
+      }
+      lastDeepLinkUrlRef.current = raw;
+      lastDeepLinkAtRef.current = now;
+      const sessionId = parseSessionDeepLink(raw);
+      if (sessionId) openSessionById(sessionId);
+    };
+    try {
+      // Promise.resolve 包裹：兼容 mock/实现返回非 Promise 的情况；失败忽略。
+      void Promise.resolve(Linking.getInitialURL())
+        .then((url) => {
+          if (!disposed) handleUrl(url);
+        })
+        .catch(() => {});
+    } catch {
+      /* Linking 不可用：忽略冷启动深链 */
+    }
+    try {
+      const sub = Linking.addEventListener('url', (event: { url?: string | null }) => {
+        if (!disposed) handleUrl(event?.url);
+      });
+      if (sub && typeof sub.remove === 'function') {
+        subscription = sub;
+      }
+    } catch {
+      subscription = null;
+    }
+    return () => {
+      disposed = true;
+      try {
+        subscription?.remove();
+      } catch {
+        /* 退订失败忽略 */
+      }
+    };
+  }, [openSessionById]);
 
   // ── 引导加载 ──
   useEffect(() => {
@@ -661,6 +760,12 @@ export default function App() {
 
   const confirmations = confirmationsRef.current;
 
+  // 最新实时通知是否带合法 session（决定横幅是否显示「打开对话」按钮）
+  const latestNotification = dshNotifications.latest;
+  const latestSessionId = latestNotification?.structured?.session;
+  const bannerCanOpenSession =
+    typeof latestSessionId === 'string' && isValidSessionId(latestSessionId);
+
   // ── 渲染 ──
   if (booting) {
     return (
@@ -682,6 +787,31 @@ export default function App() {
           </Text>
         </View>
       ) : null}
+      {/* 通知使用权失效横幅（前台复查发现权限被回收时可见，引导重新授权） */}
+      <ListenerPermissionBanner
+        themeMode={draft.themeMode}
+        listenerGranted={dshNotifications.listenerGranted}
+        available={dshNotifications.available}
+        onOpenListenerSettings={() => void dshNotifications.openListenerSettings()}
+      />
+      {/* 最新实时通知横幅（仅实时收到的新通知触发；启动加载的历史不触发）。
+          latest 带合法 session 时提供「打开对话」入口：设置会话目标并关闭横幅。 */}
+      {latestNotification ? (
+        <NotificationBanner
+          themeMode={draft.themeMode}
+          notification={latestNotification}
+          onDismiss={dshNotifications.markLatestSeen}
+          onOpen={
+            bannerCanOpenSession
+              ? () => {
+                  handleOpenNotification(latestNotification);
+                  // 从横幅打开：同时关闭横幅（markLatestSeen）
+                  dshNotifications.markLatestSeen();
+                }
+              : undefined
+          }
+        />
+      ) : null}
 
       {screen === 'connect' ? (
         <ConnectionScreen
@@ -694,6 +824,16 @@ export default function App() {
           persistError={persistError}
           autoConnectPending={autoConnectPending}
           onAutoConnectHandled={handleAutoConnectHandled}
+          pendingSessionNotice={sessionTarget ? sessionTarget.sessionId : null}
+          notificationPanel={{
+            available: dshNotifications.available,
+            listenerGranted: dshNotifications.listenerGranted,
+            notifications: dshNotifications.notifications,
+            error: dshNotifications.error,
+            onOpenListenerSettings: () => void dshNotifications.openListenerSettings(),
+            onClear: () => void dshNotifications.clearNotifications(),
+            onOpenNotification: handleOpenNotification,
+          }}
         />
       ) : (
         <BrowseScreen
@@ -709,6 +849,8 @@ export default function App() {
           onSettings={handleSettings}
           onDisconnect={handleDisconnect}
           onReconnect={handleReconnect}
+          sessionTarget={result != null ? sessionTarget : null}
+          onSessionTargetApplied={handleSessionTargetApplied}
         />
       )}
 
