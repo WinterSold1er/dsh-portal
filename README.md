@@ -4,13 +4,14 @@
 
 界面完全由服务端 DSH 渲染，App 只负责连接管理与 WebView 呈现；自带可选 SSH 隧道，开启后所有 WebView 流量经 SSH 本地端口转发到达服务器，无需在服务器上暴露 DSH 端口。
 
-当前版本：**v22 / versionCode 22**（2026-12-16，通知协议载体迁移：系统通知可见 subText 改为人类可读副标题（自由文本，可省略），机器可读结构化协议 v1（v/event/session/turn/reason/time/cwd，schema 不变）改由 ColorOS LSPosed 模块写入的隐藏自定义 extra `dsh.meta` 承载（系统不显示）；App NLS 优先解析 `dsh.meta`，并保留旧版 subText JSON legacy 回退（老 hook/老模块投递仍可解析）；clickUrl 深链跳转不变）。保留 v21 全部能力：点击通知跳转对应对话（深链 `dshportal://session/<id>` 打开对应会话，App 内横幅/卡片「打开对话」入口，未连接时连接后自动打开；依赖投递侧 clickUrl，真机点击跳转未实测，见 `docs/NOTIFICATIONS.md` §4.4）、通知读取（原生 NotificationListenerService 只读消费以本 App 身份投递的 `dsh_events` 通知，连接页展示历史通知列表与权限卡片，浏览页/全局为实时通知横幅与权限失效提示）、应用主题设置（跟随系统/白天/夜间，持久化，全应用与 DSH 页面同步）、白屏闪烁修复 + 亮色 DeepSeek 蓝底图标、隧道断开有界自动重连。
+当前版本：**v23 / versionCode 23**（2026-12-17，硬件返回键 DSH 插件桥接 + 主题化退出确认弹窗：浏览页硬件返回键先经 `injectJavaScript` 调用 DSH 页面暴露的 `window.__DSH_BACK_BRIDGE__.handleBack()` 关闭图片预览/弹窗/菜单等弹层（结果经 `postMessage` 回传 `dsh-portal-back-result`；超时 250ms、桥缺失、`handled=false`、注入失败或异常时走回退）；无弹层可关时若有历史则 `goBack()`，否则弹出随 App 主题配色的自定义 `Modal` 退出确认弹窗（移除旧 `Alert.alert`）；依赖独立仓库 DSH 插件 `dsh-back-bridge`）。保留 v22 全部能力：通知协议载体迁移（系统通知可见 subText 改为人类可读副标题，机器可读结构化协议 v1 由 ColorOS LSPosed 模块写入的隐藏自定义 extra `dsh.meta` 承载，App NLS 优先解析 `dsh.meta` 并保留旧版 subText JSON legacy 回退，clickUrl 深链跳转不变）、点击通知跳转对应对话（深链 `dshportal://session/<id>` 打开对应会话，App 内横幅/卡片「打开对话」入口，未连接时连接后自动打开；依赖投递侧 clickUrl，真机点击跳转未实测，见 `docs/NOTIFICATIONS.md` §4.4）、通知读取（原生 NotificationListenerService 只读消费以本 App 身份投递的 `dsh_events` 通知，连接页展示历史通知列表与权限卡片，浏览页/全局为实时通知横幅与权限失效提示）、应用主题设置（跟随系统/白天/夜间，持久化，全应用与 DSH 页面同步）、白屏闪烁修复 + 亮色 DeepSeek 蓝底图标、隧道断开有界自动重连。
 
 ## 功能
 
 - 填写服务器地址 + 端口即可访问；直连 / SSH 隧道两种模式。
-- 主题桥（顶栏/状态栏）：WebView 页面上报 `dsh-theme` 消息后，顶栏与状态栏即刻跟随 DSH 网页的暗/亮主题，页面内切换即刻跟随（页面未上报时回退到系统语义）。
+- 主题单向强制注入：浏览页向 WebView 单向注入 ES5 主题脚本（设置 `html.style.colorScheme`、`html[data-ds-theme-source]`、`body[data-ds-dark-theme]` 并预铺 `<style data-dsh-theme-preload>`），页面不再向 App 上报 `dsh-theme` 消息（`parseThemeMessage` 仅保留于 `src/lib/theme.ts` 与其测试中，运行时无消费方）。
 - 应用主题设置：设置页可切换 跟随系统 / 白天 / 夜间（持久化），设置页、顶栏与 StatusBar 统一跟随；向 WebView 注入脚本强制 DSH 页面同 scheme（`data-dsh-theme-preload` / `data-ds-theme-source`），页面首帧即跟随，白屏闪烁修复保留。
+- 硬件返回键桥接 + 主题化退出确认弹窗：浏览页硬件返回键优先经 `injectJavaScript` 调用 DSH 页面暴露的 `window.__DSH_BACK_BRIDGE__.handleBack()`（同步返回严格 `true` 表示已关闭一层 DSH 弹层，结果经 `ReactNativeWebView.postMessage` 回传 `{type:'dsh-portal-back-result', requestId, handled}`；按 `requestId` 匹配单一在途请求，连按去重）；超时 250ms、桥缺失、`handled=false`、注入失败或异常时走回退——WebView 有历史则 `goBack()`，否则弹出随 App 主题配色的自定义 `Modal` 退出确认弹窗（移除旧 `Alert.alert`，标题「返回连接页？」，按钮「继续浏览」/「返回连接页」；弹窗显示时硬件返回只关弹窗）。依赖 DSH 侧插件 `dsh-back-bridge`（独立仓库，本仓库仅对接契约）。
 - SSH 隧道断开自动重连：有界自动重连（最多 8 次，指数退避 1s → 30s），可取消；App 完全回到前台且非 connected 时自动重连/重新计数；认证失败等不可重试错误不重试。
 - 新应用图标：亮色 DeepSeek 蓝底，胸像放大、去头后鲸尾光晕（基于社区二创素材修改，CC BY-NC-SA 4.0 非商业，署名见 `design/icon/community/CREDITS.md`），自适应图标（foreground 108dp 画布）+ monochrome 图层（Android 13+ 主题图标，同为 108dp 画布导出 108/162/216/324/432 px）+ 圆形/方形图标；背景为亮色高饱和 DeepSeek 蓝渐变（`#5E7CFD→#3B55E0`）+ 细白环 + 白星。
 - 内置 SSH 隧道：
@@ -39,7 +40,7 @@ cd android && ./gradlew assembleRelease
 # 产物：android/app/build/outputs/apk/release/app-release.apk
 ```
 
-- `versionCode 22 / versionName 1.0`，`minSdk 24 / targetSdk 34 / compileSdk 35`。
+- `versionCode 23 / versionName 1.0`，`minSdk 24 / targetSdk 34 / compileSdk 35`。
 - `jniLibs/arm64-v8a/` 内置 OpenSSH 二进制（`libdshssh.so`、`libdshssh-keygen.so`）与 `libcrypto.so`；`extractNativeLibs=true` + `useLegacyPackaging=true`。
 - ABI：`arm64-v8a` + `x86_64`（真机 + 模拟器）。
 - ⚠️ 当前 release 使用 **debug keystore** 签名，仅供测试；正式分发前必须换成正式签名。
@@ -62,7 +63,7 @@ cd android && ./gradlew assembleRelease
 - 错误路径：错误密码 → `AUTH_FAILED`；SSH 不可达 → `SSH_UNREACHABLE`（中文提示）。
 - 后台停隧道：冷启动后**首次** HOME，1 秒内端口消失；回前台时隧道断开（v11 起自动重连，有界 8 次，指数退避；v9 历史验证时为「隧道已断开，点击重连」）；第二次前后台同样正常。
 - 不干扰：无前台服务、无 VpnService、无唤醒锁；force-stop 后无残留。
-- 测试：Jest 350 个 + Kotlin JVM 170 个（含 OpenSSH 命令/密钥/错误映射、通知模块与深链；Jest `26 个套件/350 个用例 PASS`，tsc 0 errors，Kotlin JVM `tests=170 failures=0 errors=0 skipped=0`）；v21 深链经 reviewer-3 审查发现 M1（WebView 失败真实时序下提前清空注入目标导致重试丢目标）+ LOW 项，fix-deeplink 修复后全部测试重跑通过并重建重装手机（versionCode 保持 21，详见 `docs/BUILD-NOTES.md` v21 记录）；独立审查报告见 `tests/review/`（v10 报告判定 REJECT：C1 自动重连无限循环、C2 状态机竞态、浏览页恢复与 StatusBar 背景色等问题，分别由各成员修复/验证后再以实际结果为准；终审 reviewer-2 发现 v11 有 C1 抑制窗口成功后未清零、后台取消误杀手动重连等问题，v12 已修复；终审 reviewer-3 再发现 v12 有 1 HIGH（后台→前台与手动重连 TOFU 并发，覆盖 pendingResolve 导致 handleReconnect 挂起）+ 1 MEDIUM（handleReconnect finally 未校验代际），**v13 经 reviewer-4 终审 APPROVE（tests/review/FINAL-REVIEW-v13.md），为最终交付版本**）。
+- 测试：Jest 382 个 + Kotlin JVM 186 个（含 OpenSSH 命令/密钥/错误映射、通知模块与深链；Jest 新增返回键桥接与退出弹窗用例，`27 个套件/382 个用例 PASS`，tsc 0 errors，eslint 4 个改动文件 `--quiet` 无告警，Kotlin JVM `tests=186 failures=0 errors=0 skipped=0`）；v21 深链经 reviewer-3 审查发现 M1（WebView 失败真实时序下提前清空注入目标导致重试丢目标）+ LOW 项，fix-deeplink 修复后全部测试重跑通过并重建重装手机（versionCode 保持 21，详见 `docs/BUILD-NOTES.md` v21 记录）；独立审查报告见 `tests/review/`（v10 报告判定 REJECT：C1 自动重连无限循环、C2 状态机竞态、浏览页恢复与 StatusBar 背景色等问题，分别由各成员修复/验证后再以实际结果为准；终审 reviewer-2 发现 v11 有 C1 抑制窗口成功后未清零、后台取消误杀手动重连等问题，v12 已修复；终审 reviewer-3 再发现 v12 有 1 HIGH（后台→前台与手动重连 TOFU 并发，覆盖 pendingResolve 导致 handleReconnect 挂起）+ 1 MEDIUM（handleReconnect finally 未校验代际），**v13 经 reviewer-4 终审 APPROVE（tests/review/FINAL-REVIEW-v13.md），为最终交付版本**）。
 
 ## 真机（oneplus-pjz110，v9 历史验证）密钥认证 E2E
 

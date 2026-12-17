@@ -1,9 +1,9 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {
   ActivityIndicator,
-  Alert,
   BackHandler,
   Linking,
+  Modal,
   Pressable,
   StyleSheet,
   Text,
@@ -20,6 +20,11 @@ import {
   buildSessionTargetScript,
   isValidSessionId,
 } from '../lib/sessionDeepLink';
+import {
+  BACK_BRIDGE_TIMEOUT_MS,
+  buildBackBridgeScript,
+  parseBackBridgeMessage,
+} from '../lib/backBridge';
 import type {ThemeMode} from '../state/types';
 
 /** 待打开的会话目标（App 侧深链/通知点击产生；requestId 单调递增用于去重）。 */
@@ -48,9 +53,10 @@ export interface BrowseScreenProps {
   onSessionTargetApplied?: (requestId: number) => void;
 }
 
-// 注入到 WebView 的主题桥脚本（模块级常量；ES5 语法，不含 ES6 特性与模板字符串）。
-// 读取顺序：body[data-ds-dark-theme] → html[data-ds-theme-source] → body/documentElement 背景亮度兜底；
-// 通过 ReactNativeWebView.postMessage 上报；MutationObserver 监听属性变化后重发（切换即时生效）。
+// 注入到 WebView 的主题强制脚本（由 buildThemeForceScript 生成；ES5 语法，不含 ES6 特性与模板字符串）。
+// 单向设置 html.style.colorScheme、html[data-ds-theme-source]、body[data-ds-dark-theme] 并预铺 <style data-dsh-theme-preload>；
+// 内部 MutationObserver 在属性被页面改回时重新应用（比较后再写防自触发循环），重复注入幂等（只更新 scheme 不重复装 observer）。
+// 安全边界：不 postMessage、不读取页面内容；WebView 的 onMessage 仅处理硬件返回桥消息（__DSH_BACK_BRIDGE__）。
 
 
 const DARK = {
@@ -123,7 +129,6 @@ export default function BrowseScreen({
   const themeScript = buildThemeForceScript(scheme);
 
   const webViewRef = useRef<WebView>(null);
-  const [canGoBack, setCanGoBack] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [crashed, setCrashed] = useState(false);
   const [interceptMessage, setInterceptMessage] = useState<string | null>(null);
@@ -165,12 +170,57 @@ export default function BrowseScreen({
     }
   };
 
+  // ── 退出确认弹窗 + 硬件返回键 DSH 桥接 ──
+  // 硬件返回回调以 deps [] 注册（handler 引用稳定，避免随状态变化反复摘挂监听），
+  // 因此所有可变状态经 ref 读取，杜绝闭包过期值。
+  const [exitDialogVisible, setExitDialogVisible] = useState(false);
+  // WebView 历史记录可用性镜像（onNavigationStateChange 同步）：返回键回退决策
+  // 与超时回调都读此 ref，不用 state 闭包值（handler 引用稳定，state 已无渲染消费方）
+  const canGoBackRef = useRef(false);
+  const exitDialogVisibleRef = useRef(false);
+  // 返回桥：requestId 单调递增（忽略迟到/过期消息）；pending 记录在途请求；
+  // 计时器超时兜底（桥无响应时走回退）。
+  const backRequestSeqRef = useRef(0);
+  const pendingBackRequestRef = useRef<number | null>(null);
+  const backBridgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearPendingBackRequest = () => {
+    pendingBackRequestRef.current = null;
+    if (backBridgeTimerRef.current != null) {
+      clearTimeout(backBridgeTimerRef.current);
+      backBridgeTimerRef.current = null;
+    }
+  };
+
+  const closeExitDialog = () => {
+    exitDialogVisibleRef.current = false;
+    setExitDialogVisible(false);
+  };
+
+  const openExitDialog = () => {
+    if (!mountedRef.current) return;
+    exitDialogVisibleRef.current = true;
+    setExitDialogVisible(true);
+  };
+
+  // 回退逻辑：有历史记录且 WebView 可用则 goBack；否则弹退出确认
+  //（WebView 已卸载/不可用时视同不可后退，弹窗给用户出路）。
+  const fallbackHandleBack = () => {
+    if (!mountedRef.current) return;
+    if (canGoBackRef.current && webViewRef.current) {
+      webViewRef.current.goBack();
+    } else {
+      openExitDialog();
+    }
+  };
+
   // 卸载：清理在途确认定时器（防止卸载后 setState / 定时器泄漏）
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       clearTargetConfirmTimer();
+      clearPendingBackRequest();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -188,6 +238,15 @@ export default function BrowseScreen({
     setInterceptMessage(null);
     setWebviewReady(false);
   }, [url, reloadKey]);
+
+  // WebView key 变化（url / 强制重载 / 会话重挂载）：清理在途返回请求与超时计时器
+  // （防止旧页面上的迟到结果在新页面触发回退）；同时重置 canGoBack——重挂载后
+  // 新页面历史未知，防止旧值误调 goBack。卸载时的清理由卸载 effect 承担。
+  useEffect(() => {
+    clearPendingBackRequest();
+    canGoBackRef.current = false;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [url, reloadKey, sessionReloadNonce]);
 
   // 新会话目标（按 requestId 去重）两条路径：
   // a) 初始挂载即已有目标：首帧 state 已预注入（不重挂载），这里只通知 App 清 pending 一次；
@@ -263,21 +322,71 @@ export default function BrowseScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scheme]);
 
-  // Android 返回键：可后退则后退，否则二次确认
+  // Android 返回键：优先转发给 DSH 页面返回桥（window.__DSH_BACK_BRIDGE__.handleBack），
+  // 桥确认已关闭一层弹层（handled=true）则无动作；桥报告未消费（handled=false）、
+  // 超时、桥缺失或注入失败时回退：有历史 goBack，否则弹自定义退出确认弹窗。
+  // 回调始终消费事件（return true）；连按期间只保留一个在途请求。
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (canGoBack) {
-        webViewRef.current?.goBack();
+      // 退出确认弹窗已显示：硬件返回只关弹窗（不触发返回连接页）
+      if (exitDialogVisibleRef.current) {
+        closeExitDialog();
         return true;
       }
-      Alert.alert('返回连接页？', '确定要退出浏览页吗？', [
-        {text: '取消', style: 'cancel'},
-        {text: '返回', onPress: onBack},
-      ]);
+      // 已有在途桥请求：忽略重复返回（避免连按多次注入/多次弹窗）
+      if (pendingBackRequestRef.current != null) {
+        return true;
+      }
+      const webView = webViewRef.current;
+      if (!webView) {
+        // WebView 不可用（未挂载/已卸载）：立即走回退
+        fallbackHandleBack();
+        return true;
+      }
+      const requestId = backRequestSeqRef.current + 1;
+      backRequestSeqRef.current = requestId;
+      pendingBackRequestRef.current = requestId;
+      // 超时兜底：先清 pending（迟到的结果不会再触发回退），再走回退
+      backBridgeTimerRef.current = setTimeout(() => {
+        backBridgeTimerRef.current = null;
+        if (pendingBackRequestRef.current !== requestId) return;
+        clearPendingBackRequest();
+        fallbackHandleBack();
+      }, BACK_BRIDGE_TIMEOUT_MS);
+      try {
+        const injected = webView.injectJavaScript(
+          buildBackBridgeScript(requestId),
+        ) as Promise<unknown> | undefined;
+        // 部分环境 injectJavaScript 返回 rejected Promise：同样走回退
+        if (injected && typeof injected.catch === 'function') {
+          injected.catch(() => {
+            if (pendingBackRequestRef.current !== requestId) return;
+            clearPendingBackRequest();
+            fallbackHandleBack();
+          });
+        }
+      } catch {
+        clearPendingBackRequest();
+        fallbackHandleBack();
+      }
       return true;
     });
     return () => sub.remove();
-  }, [canGoBack, onBack]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 返回桥结果上报（WebView onMessage）：仅消费当前在途 requestId 的匹配消息；
+  // 非桥消息/非法 JSON/过期或重载残留的 requestId 一律忽略。
+  const handleWebViewMessage = (event: {nativeEvent?: {data?: unknown}}) => {
+    const pendingId = pendingBackRequestRef.current;
+    if (pendingId == null) return;
+    const result = parseBackBridgeMessage(event?.nativeEvent?.data);
+    if (!result || result.requestId !== pendingId) return;
+    clearPendingBackRequest();
+    if (!mountedRef.current) return;
+    if (result.handled) return; // DSH 已关闭一层弹层：App 无需任何动作
+    fallbackHandleBack();
+  };
 
   const handleShouldStartLoad = (event: WebViewNavigation) => {
     const reqUrl = event?.url ?? '';
@@ -473,10 +582,11 @@ export default function BrowseScreen({
             javaScriptCanOpenWindowsAutomatically={false}
             injectedJavaScriptBeforeContentLoaded={beforeContentLoadedScript}
             onNavigationStateChange={(nav: WebViewNavigation) => {
-              setCanGoBack(nav.canGoBack ?? false);
+              canGoBackRef.current = nav.canGoBack ?? false;
               if (nav.url) currentUrlRef.current = nav.url;
             }}
             onShouldStartLoadWithRequest={handleShouldStartLoad}
+            onMessage={handleWebViewMessage}
             onLoadStart={() => {
               // 新加载代际：清除上一代际的失败标记与在途确认定时器
               // （旧代际的确认回调即使已入队也会被代际守卫拒绝）。
@@ -497,6 +607,12 @@ export default function BrowseScreen({
                 failedGenRef.current = loadGenRef.current;
                 setLoadError('页面加载失败：请检查网络连接');
                 setWebviewReady(false);
+                // WebView 即将卸载（错误页）：清理在途返回请求，防止超时回退
+                // 在错误页上凭空触发；同时重置 canGoBack——重试后重新挂载的
+                // WebView 历史为空，首个 onNavigationStateChange 到来前不得
+                // 按旧值误调 goBack()（应弹退出确认给用户出路）。
+                clearPendingBackRequest();
+                canGoBackRef.current = false;
               } else {
                 // 子资源错误：不隐藏 WebView、不显示错误页，并抑制 WebView 内置错误遮罩
                 event.preventDefault?.();
@@ -512,6 +628,10 @@ export default function BrowseScreen({
             onRenderProcessGone={() => {
               setCrashed(true);
               setWebviewReady(false);
+              // 同 onError 主文档失败路径：WebView 即将卸载（崩溃页），清理在途
+              // 返回请求并重置 canGoBack（恢复后重新挂载的 WebView 历史为空）
+              clearPendingBackRequest();
+              canGoBackRef.current = false;
             }}
             onLoadEnd={() => {
               setCrashed(false);
@@ -585,6 +705,71 @@ export default function BrowseScreen({
           ) : null}
         </View>
       )}
+
+      {/* 退出确认：自定义弹窗（替换旧 Alert.alert；样式对齐 App.tsx 既有 Modal 弹窗） */}
+      <Modal
+        visible={exitDialogVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={closeExitDialog}>
+        <Pressable
+          testID="exit-dialog-backdrop"
+          nativeID="exit-dialog-backdrop"
+          accessibilityRole="button"
+          accessibilityLabel="点击遮罩取消"
+          onPress={closeExitDialog}
+          style={styles.dialogOverlay}>
+          {/* 卡片自身消费点击（空 onPress），防止卡片内触摸冒泡到遮罩取消逻辑 */}
+          <Pressable
+            testID="exit-dialog"
+            nativeID="exit-dialog"
+            accessibilityRole="alert"
+            accessibilityLabel="返回连接页确认"
+            onPress={() => {}}
+            style={[styles.dialogCard, {backgroundColor: theme.card, borderColor: theme.border}]}>
+            <Text style={{color: theme.text, fontSize: 18, fontWeight: '700'}}>
+              返回连接页？
+            </Text>
+            <Text style={{color: theme.sub, fontSize: 13, marginTop: 10}}>
+              返回后将离开当前浏览页。可点击「继续浏览」留在本页。
+            </Text>
+            <View style={styles.dialogActions}>
+              <Pressable
+                testID="exit-cancel"
+                nativeID="exit-cancel"
+                accessibilityRole="button"
+                accessibilityLabel="继续浏览"
+                onPress={closeExitDialog}
+                style={[
+                  styles.dialogButton,
+                  {
+                    backgroundColor: theme.card,
+                    borderWidth: 1,
+                    borderColor: theme.border,
+                  },
+                ]}>
+                <Text style={{color: theme.sub, fontSize: 14, fontWeight: '700'}}>
+                  继续浏览
+                </Text>
+              </Pressable>
+              <Pressable
+                testID="exit-confirm"
+                nativeID="exit-confirm"
+                accessibilityRole="button"
+                accessibilityLabel="返回连接页"
+                onPress={() => {
+                  closeExitDialog();
+                  onBack();
+                }}
+                style={[styles.dialogButton, {backgroundColor: theme.accent}]}>
+                <Text style={{color: '#fff', fontSize: 14, fontWeight: '700'}}>
+                  返回连接页
+                </Text>
+              </Pressable>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
@@ -653,5 +838,23 @@ const styles = StyleSheet.create({
     paddingHorizontal: 22,
     paddingVertical: 12,
     borderRadius: 10,
+  },
+  dialogOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  dialogCard: {
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 18,
+    maxHeight: '85%',
+  },
+  dialogActions: {marginTop: 16, gap: 10},
+  dialogButton: {
+    paddingVertical: 12,
+    borderRadius: 10,
+    alignItems: 'center',
   },
 });

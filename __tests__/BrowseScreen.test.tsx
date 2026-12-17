@@ -50,9 +50,20 @@ jest.mock('react-native-webview', () => {
 });
 
 import React from 'react';
-import { Linking, StatusBar, StyleSheet } from 'react-native';
+import {
+  Alert,
+  BackHandler,
+  Linking,
+  Modal,
+  StyleSheet,
+  Text,
+} from 'react-native';
 import renderer, { act } from 'react-test-renderer';
 import BrowseScreen, { BrowseScreenProps } from '../src/screens/BrowseScreen';
+import {
+  BACK_BRIDGE_MESSAGE_TYPE,
+  BACK_BRIDGE_TIMEOUT_MS,
+} from '../src/lib/backBridge';
 
 const webviewStub = require('react-native-webview') as {
   __capturedHandles: Array<{ injectJavaScript: jest.Mock }>;
@@ -291,23 +302,6 @@ describe('BrowseScreen — 导航策略（同源放行、外部交系统浏览�
     }
   });
 });
-
-function statusBarBarStyle(tree: renderer.ReactTestRenderer) {
-  const statusBar = tree.root.findByType(StatusBar);
-  return (statusBar.props as AnyProps).barStyle;
-}
-
-function statusBarBackground(tree: renderer.ReactTestRenderer) {
-  const bar = tree.root.findByProps({ testID: 'status-bar' });
-  const style = (bar.props as AnyProps).style;
-  const flat = Array.isArray(style) ? style : [style];
-  for (const entry of flat) {
-    if (entry && typeof entry === 'object' && 'backgroundColor' in entry) {
-      return entry.backgroundColor;
-    }
-  }
-  return undefined;
-}
 
 describe('BrowseScreen — 顶栏跟随外观模式（themeMode prop）', () => {
   function mockOsScheme(scheme: 'light' | 'dark' | null) {
@@ -900,5 +894,416 @@ describe('BrowseScreen — 会话目标应用（深链/通知点击）', () => {
     const script = (webViewHost(tree).props as AnyProps)
       .injectedJavaScriptBeforeContentLoaded as string;
     expect(script).toContain('dsh.sessions.current');
+  });
+});
+
+describe('BrowseScreen — 硬件返回键 DSH 桥接与退出确认弹窗', () => {
+  // BackHandler 监听以 deps [] 注册（handler 引用稳定）；spy 捕获回调供触发。
+  let backPressHandler: (() => boolean) | undefined;
+
+  beforeEach(() => {
+    backPressHandler = undefined;
+    jest.spyOn(BackHandler, 'addEventListener').mockImplementation(
+      ((event: string, handler: () => boolean) => {
+        if (event === 'hardwareBackPress') {
+          backPressHandler = handler;
+        }
+        return {remove: jest.fn()};
+      }) as unknown as typeof BackHandler.addEventListener,
+    );
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function pressBack(): boolean | undefined {
+    expect(backPressHandler).toBeDefined();
+    let result: boolean | undefined;
+    act(() => {
+      result = backPressHandler!();
+    });
+    return result;
+  }
+
+  function currentHandle() {
+    const handles = webviewStub.__capturedHandles;
+    return handles[handles.length - 1] as {
+      goBack: jest.Mock;
+      injectJavaScript: jest.Mock;
+    };
+  }
+
+  function bridgeInjectCalls(handle: {injectJavaScript: jest.Mock}): string[] {
+    return handle.injectJavaScript.mock.calls
+      .map((c) => String(c[0]))
+      .filter((s) => s.includes('__DSH_BACK_BRIDGE__'));
+  }
+
+  function postRawMessage(tree: renderer.ReactTestRenderer, data: string) {
+    const webView = webViewHost(tree);
+    act(() => {
+      (webView.props as AnyProps).onMessage?.({nativeEvent: {data}});
+    });
+  }
+
+  function postBackResult(
+    tree: renderer.ReactTestRenderer,
+    requestId: number,
+    handled: boolean,
+  ) {
+    postRawMessage(
+      tree,
+      JSON.stringify({type: BACK_BRIDGE_MESSAGE_TYPE, requestId, handled}),
+    );
+  }
+
+  function setCanGoBack(tree: renderer.ReactTestRenderer, value: boolean) {
+    const webView = webViewHost(tree);
+    act(() => {
+      (webView.props as AnyProps).onNavigationStateChange({
+        url: MAIN_URL,
+        canGoBack: value,
+      });
+    });
+  }
+
+  function dialogOpen(tree: renderer.ReactTestRenderer): boolean {
+    return tree.root.findAllByProps({testID: 'exit-dialog'}).length > 0;
+  }
+
+  function dialogTexts(tree: renderer.ReactTestRenderer): string[] {
+    const cards = tree.root.findAllByProps({testID: 'exit-dialog'});
+    if (cards.length === 0) return [];
+    // 本环境 RTR 的 instance.children 返回 fiber 包装对象而非原始字符串；
+    // Text 的 JSX 子节点是纯字符串字面量，用 props.children 提取。
+    return cards[0]
+      .findAll((n) => n.type === Text)
+      .map((t) => {
+        const c = (t.props as {children?: unknown}).children;
+        return typeof c === 'string' ? c : '';
+      });
+  }
+
+  it('硬件返回注入桥接脚本并消费事件（return true）；requestId 从 1 起且跨轮递增', () => {
+    const tree = renderScreen();
+    const handle = currentHandle();
+    expect(pressBack()).toBe(true);
+    let calls = bridgeInjectCalls(handle);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain('__DSH_BACK_BRIDGE__');
+    expect(calls[0]).toContain(BACK_BRIDGE_MESSAGE_TYPE);
+    expect(calls[0]).toContain('requestId: 1');
+    // 消费第一轮结果后再次返回：requestId 递增为 2
+    postBackResult(tree, 1, true);
+    expect(pressBack()).toBe(true);
+    calls = bridgeInjectCalls(handle);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toContain('requestId: 2');
+  });
+
+  it('桥确认已消费（handled=true）：不 goBack、不弹窗、无额外注入', () => {
+    const tree = renderScreen();
+    const handle = currentHandle();
+    setCanGoBack(tree, true);
+    pressBack();
+    postBackResult(tree, 1, true);
+    expect(handle.goBack).not.toHaveBeenCalled();
+    expect(dialogOpen(tree)).toBe(false);
+    expect(bridgeInjectCalls(handle)).toHaveLength(1);
+  });
+
+  it('handled=false 且有历史记录 → webView.goBack()，不弹窗', () => {
+    const tree = renderScreen();
+    const handle = currentHandle();
+    setCanGoBack(tree, true);
+    pressBack();
+    postBackResult(tree, 1, false);
+    expect(handle.goBack).toHaveBeenCalledTimes(1);
+    expect(dialogOpen(tree)).toBe(false);
+  });
+
+  it('handled=false 且无历史记录 → 弹自定义 Modal（标题/按钮文案与 testID），不再调用 Alert.alert', () => {
+    const alertSpy = jest.spyOn(Alert, 'alert');
+    const tree = renderScreen();
+    pressBack();
+    postBackResult(tree, 1, false);
+    expect(dialogOpen(tree)).toBe(true);
+    const texts = dialogTexts(tree);
+    expect(texts.some((t) => t.trim() === '返回连接页？')).toBe(true);
+    expect(texts.some((t) => t.includes('继续浏览') && t.trim() !== '继续浏览')).toBe(true);
+    expect(tree.root.findAllByProps({testID: 'exit-cancel'}).length).toBeGreaterThanOrEqual(1);
+    expect(tree.root.findAllByProps({testID: 'exit-confirm'}).length).toBeGreaterThanOrEqual(1);
+    expect(texts).toContain('继续浏览');
+    expect(alertSpy).not.toHaveBeenCalled();
+  });
+
+  it('超时未收到回调 → 自动回退（有历史 → goBack）；迟到的同 requestId 结果被忽略', () => {
+    jest.useFakeTimers();
+    try {
+      const tree = renderScreen();
+      const handle = currentHandle();
+      setCanGoBack(tree, true);
+      pressBack();
+      act(() => {
+        jest.advanceTimersByTime(BACK_BRIDGE_TIMEOUT_MS + 50);
+      });
+      expect(handle.goBack).toHaveBeenCalledTimes(1);
+      expect(dialogOpen(tree)).toBe(false);
+      // 超时已清 pending：迟到的 handled=false 结果不得再次触发回退
+      postBackResult(tree, 1, false);
+      expect(handle.goBack).toHaveBeenCalledTimes(1);
+      // 超时已清 pending：迟到的 handled=true 结果同样被忽略（无副作用）
+      postBackResult(tree, 1, true);
+      expect(dialogOpen(tree)).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('错误/过期 requestId 与非桥消息被忽略；匹配结果才触发回退', () => {
+    const tree = renderScreen();
+    const handle = currentHandle();
+    pressBack(); // pending = 1
+    // 过期 requestId（不属于当前 pending）
+    postBackResult(tree, 999, false);
+    expect(handle.goBack).not.toHaveBeenCalled();
+    expect(dialogOpen(tree)).toBe(false);
+    // 非法 JSON / 非桥 type / 缺字段
+    postRawMessage(tree, 'garbage');
+    postRawMessage(
+      tree,
+      JSON.stringify({type: 'other-message', requestId: 1, handled: false}),
+    );
+    postRawMessage(tree, JSON.stringify({type: BACK_BRIDGE_MESSAGE_TYPE, requestId: 1}));
+    expect(dialogOpen(tree)).toBe(false);
+    // 匹配结果 → 正常回退（无历史 → 弹窗）
+    postBackResult(tree, 1, false);
+    expect(dialogOpen(tree)).toBe(true);
+  });
+
+  it('连按返回：在途期间只注入一次脚本', () => {
+    const tree = renderScreen();
+    const handle = currentHandle();
+    expect(pressBack()).toBe(true);
+    expect(pressBack()).toBe(true);
+    expect(pressBack()).toBe(true);
+    expect(bridgeInjectCalls(handle)).toHaveLength(1);
+    // 消费后新一轮返回仍可注入
+    postBackResult(tree, 1, true);
+    pressBack();
+    expect(bridgeInjectCalls(handle)).toHaveLength(2);
+  });
+
+  it('injectJavaScript 抛错 → 立即回退（无历史 → 弹窗），不等待超时', () => {
+    jest.useFakeTimers();
+    try {
+      const tree = renderScreen();
+      const handle = currentHandle();
+      handle.injectJavaScript.mockImplementation(() => {
+        throw new Error('inject failed');
+      });
+      pressBack();
+      // 同步回退：弹窗立即可见，无需推进超时
+      expect(dialogOpen(tree)).toBe(true);
+      // pending 已清：推进超时不产生二次动作
+      act(() => {
+        jest.advanceTimersByTime(BACK_BRIDGE_TIMEOUT_MS + 100);
+      });
+      expect(dialogOpen(tree)).toBe(true);
+      expect(handle.goBack).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('injectJavaScript 返回 rejected Promise → 清 pending 并回退', async () => {
+    const tree = renderScreen();
+    const handle = currentHandle();
+    setCanGoBack(tree, true);
+    handle.injectJavaScript.mockImplementation(() =>
+      Promise.reject(new Error('inject rejected')),
+    );
+    pressBack();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(handle.goBack).toHaveBeenCalledTimes(1);
+    expect(dialogOpen(tree)).toBe(false);
+  });
+
+  it('WebView 未挂载（url=null）→ 返回键立即回退弹窗，不产生注入', () => {
+    const tree = renderScreen({url: null});
+    expect(webviewStub.__capturedHandles.length).toBe(0);
+    expect(pressBack()).toBe(true);
+    expect(dialogOpen(tree)).toBe(true);
+  });
+
+  it('弹窗交互：继续浏览关弹窗；返回连接页关弹窗并调用 onBack；遮罩点击与 onRequestClose 关闭；不调用 onBack', () => {
+    const onBack = jest.fn();
+    const tree = renderScreen({onBack});
+    // 打开弹窗
+    pressBack();
+    postBackResult(tree, 1, false);
+    expect(dialogOpen(tree)).toBe(true);
+    // 继续浏览 → 仅关闭
+    act(() => {
+      (tree.root.findByProps({testID: 'exit-cancel'}).props as AnyProps).onPress();
+    });
+    expect(dialogOpen(tree)).toBe(false);
+    expect(onBack).not.toHaveBeenCalled();
+    // 遮罩点击 → 仅关闭
+    pressBack();
+    postBackResult(tree, 2, false);
+    expect(dialogOpen(tree)).toBe(true);
+    act(() => {
+      (tree.root.findByProps({testID: 'exit-dialog-backdrop'}).props as AnyProps).onPress();
+    });
+    expect(dialogOpen(tree)).toBe(false);
+    expect(onBack).not.toHaveBeenCalled();
+    // Modal onRequestClose（Android 返回键原生派发路径）→ 仅关闭
+    pressBack();
+    postBackResult(tree, 3, false);
+    expect(dialogOpen(tree)).toBe(true);
+    act(() => {
+      (tree.root.findByType(Modal).props as AnyProps).onRequestClose();
+    });
+    expect(dialogOpen(tree)).toBe(false);
+    expect(onBack).not.toHaveBeenCalled();
+    // 返回连接页 → 关闭并调用 onBack
+    pressBack();
+    postBackResult(tree, 4, false);
+    expect(dialogOpen(tree)).toBe(true);
+    act(() => {
+      (tree.root.findByProps({testID: 'exit-confirm'}).props as AnyProps).onPress();
+    });
+    expect(dialogOpen(tree)).toBe(false);
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('弹窗显示时硬件返回只关弹窗（不触发返回连接页、不注入桥脚本）', () => {
+    const onBack = jest.fn();
+    const tree = renderScreen({onBack});
+    pressBack();
+    postBackResult(tree, 1, false);
+    expect(dialogOpen(tree)).toBe(true);
+    const handle = currentHandle();
+    const injectsBefore = bridgeInjectCalls(handle).length;
+    expect(pressBack()).toBe(true);
+    expect(dialogOpen(tree)).toBe(false);
+    expect(onBack).not.toHaveBeenCalled();
+    expect(bridgeInjectCalls(handle)).toHaveLength(injectsBefore);
+  });
+
+  it('url 变更：清理在途返回请求与超时计时器，并重置 canGoBack（迟到结果/旧超时均无效）', () => {
+    jest.useFakeTimers();
+    try {
+      const tree = renderScreen();
+      setCanGoBack(tree, true);
+      pressBack(); // pending = 1，超时计时器在途
+      act(() => {
+        tree.update(<BrowseScreen {...defaultProps} url="http://other.example.com:3080/" />);
+      });
+      // 推进超时：pending 已清 → 不回退、不弹窗
+      act(() => {
+        jest.advanceTimersByTime(BACK_BRIDGE_TIMEOUT_MS + 100);
+      });
+      expect(dialogOpen(tree)).toBe(false);
+      // 迟到的旧 requestId 结果：忽略
+      postBackResult(tree, 1, false);
+      expect(dialogOpen(tree)).toBe(false);
+      // 新一轮返回：requestId 递增；canGoBack 已重置 → handled=false 走弹窗而非 goBack
+      const handle = currentHandle();
+      expect(pressBack()).toBe(true);
+      const calls = bridgeInjectCalls(handle);
+      expect(calls[calls.length - 1]).toContain('requestId: 2');
+      postBackResult(tree, 2, false);
+      expect(handle.goBack).not.toHaveBeenCalled();
+      expect(dialogOpen(tree)).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('卸载清理：在途返回请求的超时计时器随卸载清除（无泄漏、无卸载后副作用）', () => {
+    jest.useFakeTimers();
+    try {
+      const tree = renderScreen();
+      pressBack(); // pending + 250ms 计时器在途
+      expect(jest.getTimerCount()).toBeGreaterThanOrEqual(1);
+      act(() => {
+        tree.unmount();
+      });
+      activeTrees.pop(); // unmount 已手动执行
+      expect(jest.getTimerCount()).toBe(0);
+      // 推进时间无崩溃、无副作用（回调已清除；即便触发也有 mountedRef/pending 守卫）
+      act(() => {
+        jest.advanceTimersByTime(BACK_BRIDGE_TIMEOUT_MS + 100);
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('主文档 onError 后点重试重新挂载：canGoBack 已重置，未收到新导航状态前返回键弹退出确认而不误调 goBack', () => {
+    const tree = renderScreen();
+    const oldHandle = currentHandle();
+    setCanGoBack(tree, true);
+
+    // 触发主文档加载失败 → WebView 卸载并进入错误页
+    act(() => {
+      (webViewHost(tree).props as AnyProps).onError({
+        nativeEvent: { url: MAIN_URL, code: -1004, description: 'net::ERR_CONNECTION_REFUSED' },
+        preventDefault: () => {},
+      });
+    });
+    expect(webViewCount(tree)).toBe(0);
+
+    // 点重试 → WebView 重新挂载（新实例、空历史）
+    const retry = tree.root.findByProps({ testID: 'retry-button' });
+    act(() => {
+      (retry.props as AnyProps).onPress();
+    });
+    expect(webViewPresent(tree)).toBe(true);
+    const newHandle = currentHandle();
+    expect(newHandle).not.toBe(oldHandle);
+
+    // 首个 onNavigationStateChange 到来前按硬件返回，桥上报 handled=false
+    // → 应弹退出确认，不得对空历史误调 goBack
+    expect(pressBack()).toBe(true);
+    postBackResult(tree, 1, false);
+    expect(dialogOpen(tree)).toBe(true);
+    expect(newHandle.goBack).not.toHaveBeenCalled();
+    expect(oldHandle.goBack).not.toHaveBeenCalled();
+  });
+
+  it('onRenderProcessGone 崩溃后点恢复重新挂载：canGoBack 已重置，未收到新导航状态前返回键弹退出确认而不误调 goBack', () => {
+    const tree = renderScreen();
+    const oldHandle = currentHandle();
+    setCanGoBack(tree, true);
+
+    // 触发渲染进程崩溃 → WebView 卸载并进入崩溃页
+    act(() => {
+      (webViewHost(tree).props as AnyProps).onRenderProcessGone();
+    });
+    expect(webViewCount(tree)).toBe(0);
+
+    // 点恢复页面 → WebView 重新挂载（新实例、空历史）
+    const retry = tree.root.findByProps({ testID: 'retry-button' });
+    act(() => {
+      (retry.props as AnyProps).onPress();
+    });
+    expect(webViewPresent(tree)).toBe(true);
+    const newHandle = currentHandle();
+    expect(newHandle).not.toBe(oldHandle);
+
+    // 首个 onNavigationStateChange 到来前按硬件返回，桥上报 handled=false
+    // → 应弹退出确认，不得对空历史误调 goBack
+    expect(pressBack()).toBe(true);
+    postBackResult(tree, 1, false);
+    expect(dialogOpen(tree)).toBe(true);
+    expect(newHandle.goBack).not.toHaveBeenCalled();
+    expect(oldHandle.goBack).not.toHaveBeenCalled();
   });
 });

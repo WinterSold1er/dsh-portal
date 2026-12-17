@@ -522,3 +522,34 @@ npm install
 ## v22 补充（2026-12-16）
 > - 投递侧可见 subText 的 cwd 项改为**工作区名称**：web profile forward-events 脚本由 cwd 计算 workspace = basename（去掉末尾 `/` 取最后一段，根目录 `/` 回退 `/`），subText 格式改为 `第 {turn} 轮 · {reason} · {workspace}`（缺失项省略、全空不发 subText 的行为不变）；完整 cwd 仍原样保留在隐藏 extra `dsh.meta`（协议 schema 不变）。
 > - 本轮仅改本机 web profile 脚本、dsh-event-hooks 文档示例（docs/DETAIL.md）与测试断言、dsh-portal 文档（docs/NOTIFICATIONS.md 及本条）；App 源码、ColorOS 模块、APK 均未改动，无需重建、无需重装手机；profile 改动靠 HMR 热加载，未重启 DSH。
+
+## 模块版本号口径调整（2026-12-17）
+> - 应用户要求（模块版本号 0 开头），ColorOS 模块（`coloros-notification-hook`）版本名口径调整：`versionName 1.0.0 → 0.1.0`，`versionCode 2` 不变（Android 要求单调递增，未升 3）；仅改 `app/build.gradle.kts` 一行，源码/测试/协议不动。
+> - 模块强制重编（`testDebugUnitTest --rerun-tasks assembleDebug`：45 tasks 全部执行，tests=149 failures=0 errors=0 skipped=0）并手机 `pm install -r` 重装（安装后 dumpsys：versionCode=2 / versionName=0.1.0，lastUpdateTime=2026-12-17 10:30:36）；portal App 未重建、未重装。上文 v22 及更早记录中的模块 `versionName 1.0.0` 为当时安装事实，作为历史记录保留不改。
+
+## v23 记录（2026-12-17 10:52 CST）✅ 硬件返回键 DSH 插件桥接 + 主题化退出确认弹窗
+
+> **说明**：v23 为「硬件返回键 DSH 插件桥接 + 主题化退出确认弹窗」版本，`versionCode 22→23`（仅 `android/app/build.gradle` 第 85 行；`versionName` 保持 `1.0`）。本轮功能改动（`src/lib/backBridge.ts`、`src/screens/BrowseScreen.tsx` 及对应单测）由 worker-portal / worker-fix 完成并经 reviewer 只读审查（APPROVE，无 HIGH/MEDIUM）；本成员（worker-release）仅负责 versionCode bump、README/BUILD-NOTES 文档更新、全量测试、构建与真机安装。依赖 DSH 侧独立插件 `dsh-back-bridge`（已安装到本机 web profile 并经 Playwright 浏览器实机验证，见 /tmp/dsh-verify；本仓库仅对接契约，不改插件仓库 /home/csy/Code/Github/dsh-back-bridge）。
+> - **契约**：DSH 页面暴露 `window.__DSH_BACK_BRIDGE__.handleBack(): boolean`（同步返回严格 `true` 表示已关闭一层弹层）；App 硬件返回键经 `injectJavaScript` 注入 ES5 脚本调用之，结果经 `ReactNativeWebView.postMessage` 回传 `{type:'dsh-portal-back-result', requestId, handled}`；App 按 `requestId` 匹配单一在途请求（连按去重），超时 250ms、桥缺失、`handled=false`、注入失败或异常时走回退——WebView 有历史则 `goBack()`，否则弹自定义退出确认弹窗。
+> - **UI**：移除旧 `Alert.alert` 退出确认，改为随 App 主题配色的自定义 `Modal`（`testID` `exit-dialog` / `exit-cancel`「继续浏览」/ `exit-confirm`「返回连接页」，标题「返回连接页？」）；弹窗显示时硬件返回只关弹窗。
+> - **主题口径**：`src/lib/theme.ts` `buildThemeForceScript` 为单向强制注入（不 `postMessage`）；`parseThemeMessage`/`resolveChromeScheme` 仅存于 theme.ts 与测试，运行时无消费方；README 第 12 行旧「主题桥（顶栏/状态栏）上报」口径已按当前实现最小修正。
+
+- 版本：`versionCode 23`（由 22 改），`versionName` 保持 `1.0`
+- 测试（全部真实运行，2026-12-17）：
+  - `npx tsc --noEmit`：0 errors（exit 0）
+  - `npx jest --silent`：**27 suites / 382 tests 全部 PASS**（exit 0，2.43s；较 v22 的 26/350 新增 `backBridge` 套件与 `BrowseScreen` 返回键/退出弹窗用例，含 worker-fix LOW 修复）
+  - `npx eslint src/screens/BrowseScreen.tsx src/lib/backBridge.ts __tests__/BrowseScreen.test.tsx __tests__/lib/backBridge.test.ts --quiet`：exit 0，无告警
+  - Kotlin JVM：`cd android && flock /tmp/dsh-portal-gradle.lock ./gradlew testReleaseUnitTest --rerun`（`ANDROID_HOME=/opt/android-sdk`）：BUILD SUCCESSFUL in 2s（60 actionable tasks：6 executed / 54 up-to-date，`--rerun` 强制重跑）；汇总 `android/app/build/test-results/testReleaseUnitTest/*.xml`（18 个文件，mtime 10:48）：**tests=186 failures=0 errors=0 skipped=0**（本轮 Kotlin 无改动，与 v22 基线一致）
+- 构建：`export ANDROID_HOME=/opt/android-sdk && cd android && flock /tmp/dsh-portal-gradle.lock ./gradlew assembleRelease` → **BUILD SUCCESSFUL in 28s**（108 tasks：23 executed / 85 up-to-date）。注：10:48 首次 assembleRelease 先于 versionCode bump 落盘（产物 badging 仍 22），bump 后重跑本命令得到 23 的最终产物；构建期间仅有既有的 RN transform `NO_COLOR/FORCE_COLOR` node warning（v22 同款，非本轮引入）。
+- 产物（`android/app/build/outputs/apk/release/app-release.apk`）：
+  - 大小：15,954,101 bytes；sha256：`f94ceec77895e748becc1fd83a668fdda911b5d2bec1ee846171b2d3e7b40518`；mtime：2026-12-17 10:49:00 +0800
+  - aapt2（build-tools 35.0.0）dump badging：`package: name='com.wintersold1er.dshportal' versionCode='23' versionName='1.0' compileSdkVersion='35'`，`targetSdkVersion:'34'`，uses-permission：`INTERNET` + `POST_NOTIFICATIONS` + `com.wintersold1er.dshportal.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`（v23 未新增权限），launchable-activity `.MainActivity`，application-label `DSH 门户`
+  - apksigner verify --verbose：`Verified using v2 scheme (APK Signature Scheme v2): true`（v1/v3/v3.1/v4 均 false，debug keystore 签名，与既往版本一致）
+  - JS bundle 核验：解包 APK `assets/index.android.bundle`（Hermes bytecode，magic `c61f bc03`；sha256 `568ffb466d75994ebb2a665eb1c5d93ab380d40dff2f6115e2c52c88ae107b23`）关键字符串实测命中：`__DSH_BACK_BRIDGE__`（UTF-8 ×1）、`dsh-portal-back-result`（UTF-8 ×1）、`handleBack`（UTF-8 ×1）、`继续浏览`（UTF-16LE ×1）、`返回连接页`（UTF-16LE ×2，弹窗标题+按钮）✓
+- 设备（root@oneplus-pjz110，`pm install -r` 保留数据）：
+  - 安装前状态：`versionCode=22 versionName=1.0 lastUpdateTime=2026-12-17 10:14:45`；ps 无 dshportal 进程
+  - 安装：`scp` → `/data/local/tmp/dsh-portal-v23.apk`（手机端 sha256 与本地一致 `f94ceec7…`）→ `pm install -r` → `Success`（exit 0）
+  - 安装后核验：`dumpsys package com.wintersold1er.dshportal` → `versionCode=23 minSdk=24 targetSdk=34`、`versionName=1.0`、`lastUpdateTime=2026-12-17 10:49:28`（已更新）
+  - 清理：`rm -f /data/local/tmp/dsh-portal-v23.apk`（已确认不存在）
+  - 启动验证：`am start -n com.wintersold1er.dshportal/.MainActivity` → ActivityRecord 存在且 `ResumedActivity` 为该 Activity（冷启动无崩溃记录）；未改系统设置、未触碰其他应用
+- ⚠️ **真机返回键 E2E（测试 A/B）未执行——设备锁屏阻塞**：App 启动后设备处于锁屏（`dumpsys trust` `deviceLocked=1`、`dumpsys window` `isKeyguardShowing=true`，锁屏界面为指纹图标、无纯滑动解锁路径），uiautomator 无法 dump/交互，凭据未知且不应猜测（证据截图 /tmp/dsh-verify/v23-lock2.png，锁屏时间 10:50）。插件桥在 DSH 页面侧的行为已有浏览器实机验证（/tmp/dsh-verify，Playwright 对 127.0.0.1:3080）；App 侧桥接/弹窗逻辑有 382 项 Jest 用例覆盖；**真机整链路（硬件返回 → 插件消费弹层 / 自定义弹窗出现与取消）待用户解锁设备后补测**。复跑方式：用户指纹解锁并保持亮屏后，`am start -n com.wintersold1er.dshportal/.MainActivity` 进入浏览页 → 测试 A：无弹层时 `input keyevent 4`，断言出现 `exit-dialog`（「返回连接页？」「继续浏览」），再按 BACK/点「继续浏览」断言弹窗消失且仍在浏览页 → 测试 B：打开 DSH 真实弹层（菜单/图片预览）后按 BACK，断言弹层关闭、无退出弹窗、仍在浏览页（driver：`python3 tests/e2e/driver.py phone <dump|find|tap|keyevent>`）。设备收尾状态：App 前台（MainActivity resumed）、屏幕已按 POWER 键熄灭回锁屏（与接手时一致），未改任何设置。
